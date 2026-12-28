@@ -2,7 +2,7 @@ require('dotenv').config();
 const fs = require('fs');
 const d = require('discord.js');
 
-const { DISCORD_TOKEN, OWNER_ID, TIKKIE_LINK, PREMIUM_PRICE = '€3' } = process.env;
+const { DISCORD_TOKEN, OWNER_ID, TIKKIE_LINK, PREMIUM_PRICE = '€5' } = process.env;
 if (!DISCORD_TOKEN || !OWNER_ID || !TIKKIE_LINK) throw new Error('Vul DISCORD_TOKEN, OWNER_ID en TIKKIE_LINK in');
 
 // ---------- opslag ----------
