@@ -13,14 +13,18 @@ const cfg = id => (db[id] ??= { types: ['Vragen', 'Support'], tickets: {}, warns
 const isPremium = id => cfg(id).premiumUntil > Date.now();
 
 const client = new d.Client({
-  intents: ['Guilds', 'GuildMembers', 'GuildMessages', 'MessageContent'],
+  intents: ['Guilds', 'GuildMembers', 'GuildMessages', 'MessageContent', 'DirectMessages'],
+  partials: [d.Partials.Channel],
   allowedMentions: { parse: ['users'] },
 });
 
 // ---------- helpers ----------
 const EPH = d.MessageFlags.Ephemeral;
-const embed = (title, text, color = 0x2b6cff) =>
-  new d.EmbedBuilder().setTitle(title).setDescription(text).setColor(color).setFooter({ text: 'Motion Hosting' });
+const embed = (title, text, color = 0x5865f2) => {
+  const e = new d.EmbedBuilder().setTitle(title).setColor(color).setFooter({ text: 'Motion Hosting' }).setTimestamp();
+  if (text) e.setDescription(text);
+  return e;
+};
 const reply = (i, text) => i.reply({ embeds: [embed('Motion Hosting', text)], flags: EPH });
 const row = (...c) => new d.ActionRowBuilder().addComponents(...c);
 const btn = (id, label, style = d.ButtonStyle.Primary) => new d.ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
@@ -65,29 +69,83 @@ const commands = [
 ];
 
 // ---------- setup menu ----------
-function setupView(guildId) {
+function setupView(guildId, page = 'home') {
   const c = cfg(guildId);
-  const ch = id => (id ? `<#${id}>` : 'niet ingesteld');
-  const text = [
-    `👋 **Welkom:** ${ch(c.welcomeChannel)}`,
-    `📜 **Logs:** ${ch(c.logChannel)}`,
-    `🎫 **Ticketcategorie:** ${ch(c.category)}`,
-    `🛡️ **Staffrol:** ${c.staffRole ? `<@&${c.staffRole}>` : 'niet ingesteld'}`,
-    `🗂️ **Tickettypes:** ${c.types.join(', ')}`,
-    `⭐ **Premium:** ${isPremium(guildId) ? `tot <t:${Math.floor(c.premiumUntil / 1000)}:D>` : 'nee'}`,
-  ].join('\n');
+  const ch = id => (id ? `<#${id}>` : '`Niet ingesteld`');
+  const role = c.staffRole ? `<@&${c.staffRole}>` : '`Niet ingesteld`';
   const chan = (id, ph, type) => row(new d.ChannelSelectMenuBuilder().setCustomId(id).setPlaceholder(ph).setChannelTypes(type));
-  return {
-    embeds: [embed('⚙️ Instellingen', text)],
-    components: [
-      chan('set:welcomeChannel', 'Welkomkanaal', d.ChannelType.GuildText),
-      chan('set:logChannel', 'Logkanaal', d.ChannelType.GuildText),
-      chan('set:category', 'Ticketcategorie', d.ChannelType.GuildCategory),
-      row(new d.RoleSelectMenuBuilder().setCustomId('set:staffRole').setPlaceholder('Staffrol')),
-      row(btn('edit:welcome', 'Welkomtekst'), btn('edit:types', 'Tickettypes'), btn('panel', 'Ticketpaneel hier plaatsen', d.ButtonStyle.Success)),
-    ],
-  };
+  const nav = row(new d.StringSelectMenuBuilder().setCustomId('page').setPlaceholder('📂 Kies een onderdeel').addOptions(
+    [['home', '🏠', 'Overzicht'], ['welkom', '👋', 'Welkom'], ['tickets', '🎫', 'Tickets'], ['logs', '📜', 'Logs']]
+      .map(([value, emoji, label]) => ({ value, emoji, label, default: value === page }))));
+  let e, comps = [];
+  if (page === 'welkom') {
+    e = embed('👋 Welkom', `> **Kanaal:** ${ch(c.welcomeChannel)}\n\n**Bericht**\n${c.welcomeText || 'Welkom {user} bij {server}!'}`);
+    comps = [chan('set:welcomeChannel', 'Kies het welkomkanaal', d.ChannelType.GuildText), row(btn('edit:welcome', '✏️ Tekst aanpassen'))];
+  } else if (page === 'tickets') {
+    e = embed('🎫 Tickets', `> **Categorie:** ${ch(c.category)}\n> **Staffrol:** ${role}\n\n**Types**\n${c.types.map(t => `• ${t}`).join('\n')}`);
+    comps = [chan('set:category', 'Kies de ticketcategorie', d.ChannelType.GuildCategory),
+      row(new d.RoleSelectMenuBuilder().setCustomId('set:staffRole').setPlaceholder('Kies de staffrol')),
+      row(btn('edit:types', '✏️ Types aanpassen'), btn('panel', '📨 Paneel plaatsen', d.ButtonStyle.Success))];
+  } else if (page === 'logs') {
+    e = embed('📜 Logs', `> **Kanaal:** ${ch(c.logChannel)}\n\nJoins, moderatie en tickets.\n⭐ Premium: ook verwijderde en bewerkte berichten.`);
+    comps = [chan('set:logChannel', 'Kies het logkanaal', d.ChannelType.GuildText)];
+  } else {
+    const ok = v => (v ? '🟢' : '🔴');
+    e = embed('⚙️ Instellingen', 'Kies hieronder wat je wilt instellen.').addFields(
+      { name: '👋 Welkom', value: ok(c.welcomeChannel), inline: true },
+      { name: '🎫 Tickets', value: ok(c.category && c.staffRole), inline: true },
+      { name: '📜 Logs', value: ok(c.logChannel), inline: true },
+      { name: '⭐ Premium', value: isPremium(guildId) ? `Tot <t:${Math.floor(c.premiumUntil / 1000)}:D>` : 'Niet actief' });
+  }
+  return { embeds: [e], components: [nav, ...comps] };
 }
+
+// ---------- eigenaar-commands (privéchat) ----------
+async function onOwnerDM(m) {
+  const [name, id, days] = m.content.trim().split(/\s+/);
+  const guilds = [...client.guilds.cache.values()].sort((a, b) => b.memberCount - a.memberCount);
+  const send = (title, text) => m.reply({ embeds: [embed(title, text)], allowedMentions: { parse: [] } });
+  const g = client.guilds.cache.get(id);
+
+  if (name === '.stats') {
+    const up = Math.floor((Date.now() - client.uptime) / 1000);
+    return m.reply({ embeds: [embed('📊 Statistieken').addFields(
+      { name: '🌐 Servers', value: `${guilds.length}`, inline: true },
+      { name: '👥 Leden', value: `${guilds.reduce((t, x) => t + x.memberCount, 0)}`, inline: true },
+      { name: '⭐ Premium', value: `${guilds.filter(x => isPremium(x.id)).length}`, inline: true },
+      { name: '🎫 Open tickets', value: `${guilds.reduce((t, x) => t + Object.keys(cfg(x.id).tickets).length, 0)}`, inline: true },
+      { name: '🏓 Ping', value: `${client.ws.ping} ms`, inline: true },
+      { name: '⏱️ Online sinds', value: `<t:${up}:R>`, inline: true },
+      { name: '💾 Geheugen', value: `${Math.round(process.memoryUsage().rss / 1048576)} MB`, inline: true })] });
+  }
+  if (name === '.servers') {
+    const pages = Math.max(1, Math.ceil(guilds.length / 10));
+    const p = Math.min(pages, Math.max(1, parseInt(id) || 1));
+    const list = guilds.slice((p - 1) * 10, p * 10)
+      .map(x => `${isPremium(x.id) ? '⭐' : '▫️'} **${d.escapeMarkdown(x.name)}** • ${x.memberCount} leden\n\`${x.id}\``).join('\n');
+    return send(`🌐 Servers (${p}/${pages})`, list || 'Nog geen servers.');
+  }
+  if (['.server', '.premium', '.leave'].includes(name) && !g) return send('❌ Niet gevonden', 'Gebruik een ID uit `.servers`.');
+  if (name === '.server') {
+    const c = cfg(g.id);
+    return send(`🔎 ${g.name}`, [`**Eigenaar:** <@${g.ownerId}> (\`${g.ownerId}\`)`, `**Leden:** ${g.memberCount}`,
+      `**Toegevoegd:** <t:${Math.floor(g.joinedTimestamp / 1000)}:D>`, `**Tickets:** ${c.count} totaal, ${Object.keys(c.tickets).length} open`,
+      `**Premium:** ${isPremium(g.id) ? `tot <t:${Math.floor(c.premiumUntil / 1000)}:D>` : 'nee'}`].join('\n'));
+  }
+  if (name === '.premium') {
+    const n = Number(days);
+    if (!Number.isInteger(n) || n < 0 || n > 3650) return send('❓ Gebruik', '`.premium <serverID> <dagen>` (0 = uitzetten)');
+    cfg(g.id).premiumUntil = n ? Date.now() + n * 864e5 : 0; save();
+    return send('⭐ Premium', `**${g.name}**: ${n ? `${n} dagen vanaf nu` : 'uitgezet'}`);
+  }
+  if (name === '.leave') { await g.leave(); return send('👋 Verlaten', g.name); }
+  return send('🛠️ Eigenaar-menu', '`.stats` cijfers\n`.servers [pagina]` alle servers\n`.server <ID>` details\n`.premium <ID> <dagen>` premium geven of uitzetten\n`.leave <ID>` server verlaten');
+}
+
+const notify = async (title, g) => {
+  const owner = await client.users.fetch(OWNER_ID).catch(() => null);
+  await owner?.send({ embeds: [embed(title, `**${d.escapeMarkdown(g.name)}** • ${g.memberCount} leden\n\`${g.id}\``)] }).catch(() => {});
+};
 
 function modal(id, title, value) {
   return new d.ModalBuilder().setCustomId(id).setTitle(title).addComponents(row(
@@ -231,7 +289,11 @@ async function onComponent(i) {
   // vanaf hier alleen beheerders
   if (!i.memberPermissions.has(Perm.ManageGuild)) return reply(i, 'Alleen voor beheerders.');
 
-  if (kind === 'set') { c[a] = i.values[0]; save(); return i.update(setupView(guild.id)); }
+  if (kind === 'page') return i.update(setupView(guild.id, i.values[0]));
+  if (kind === 'set') {
+    c[a] = i.values[0]; save();
+    return i.update(setupView(guild.id, { welcomeChannel: 'welkom', logChannel: 'logs' }[a] || 'tickets'));
+  }
   if (kind === 'edit') {
     return i.showModal(a === 'welcome'
       ? modal('save:welcome', 'Tekst: {user} {server} {count}', c.welcomeText || 'Welkom {user} bij {server}!')
@@ -245,7 +307,7 @@ async function onComponent(i) {
       if (types.length) c.types = types;
     }
     save();
-    return i.update(setupView(guild.id));
+    return i.update(setupView(guild.id, a === 'welcome' ? 'welkom' : 'tickets'));
   }
   if (kind === 'panel') {
     const menu = new d.StringSelectMenuBuilder().setCustomId('open').setPlaceholder('Kies een tickettype')
@@ -271,6 +333,12 @@ client.on('interactionCreate', async i => {
     await (i.deferred || i.replied ? i.followUp(msg) : i.reply(msg)).catch(() => {});
   }
 });
+
+client.on('messageCreate', m => {
+  if (!m.guild && m.author.id === OWNER_ID) onOwnerDM(m).catch(console.error);
+});
+client.on('guildCreate', g => notify('🎉 Toegevoegd aan server', g));
+client.on('guildDelete', g => g.name && notify('📤 Verwijderd uit server', g));
 
 client.on('guildMemberAdd', async m => {
   const c = cfg(m.guild.id);
