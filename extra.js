@@ -37,13 +37,21 @@ const HELP = {
   premium: ['⭐ Premium', 'Eigen pfp, banner en bio, 10 tickettypes en logs van verwijderde en bewerkte berichten. Zie `/premium`.'],
 };
 
-module.exports = ({ client, cfg, save, embed }) => {
-  const say = (i, text) => i.reply({ embeds: [embed('Motion Hosting', text)], flags: EPH });
-  const help = key => ({
-    embeds: [embed(HELP[key][0], HELP[key][1])],
-    components: [row(new d.StringSelectMenuBuilder().setCustomId('xhelp').setPlaceholder('📖 Kies een onderwerp')
-      .addOptions(Object.entries(HELP).map(([value, [label]]) => ({ value, label, default: value === key }))))],
-  });
+// kaart met menu's en knoppen ín het kader
+const V2 = d.MessageFlags.IsComponentsV2;
+const card = (e, rows = [], flags = 0) => {
+  const { title, description, fields = [], color } = e.data;
+  const text = [`## ${title}`, description, ...fields.map(f => `**${f.name}**  ${f.value}`)].filter(Boolean).join('\n');
+  const box = new d.ContainerBuilder().setAccentColor(color).addTextDisplayComponents(new d.TextDisplayBuilder().setContent(text));
+  if (rows.length) box.addSeparatorComponents(new d.SeparatorBuilder()).addActionRowComponents(...rows);
+  box.addTextDisplayComponents(new d.TextDisplayBuilder().setContent('-# Motion Hosting'));
+  return { components: [box], flags: flags | V2, allowedMentions: { parse: [] } };
+};
+
+module.exports = ({ client, cfg, save, embed, view }) => {
+  const say = (i, text) => i.reply(card(embed('Motion Hosting', text), [], EPH));
+  const help = (key, flags) => card(embed(HELP[key][0], HELP[key][1]), [row(new d.StringSelectMenuBuilder().setCustomId('xhelp').setPlaceholder('📖 Kies een onderwerp')
+      .addOptions(Object.entries(HELP).map(([value, [label]]) => ({ value, label, default: value === key }))))], flags);
 
   function page(guildId, name) {
     const c = cfg(guildId), am = (c.automod ??= {});
@@ -62,7 +70,7 @@ module.exports = ({ client, cfg, save, embed }) => {
   async function command(i) {
     const { commandName: n, guild, options: o } = i, c = cfg(guild.id);
     c.xp ??= {};
-    if (n === 'help') return i.reply({ ...help('start'), flags: EPH });
+    if (n === 'help') return i.reply(help('start', EPH));
     if (n === 'rank') {
       const xp = c.xp[i.user.id] || 0, l = level(xp);
       const p = Math.floor((xp - l * l * 100) / ((2 * l + 1) * 100) * 10);
@@ -110,8 +118,7 @@ module.exports = ({ client, cfg, save, embed }) => {
     if (kind === 'xam') {
       if (!i.memberPermissions.has(P.ManageGuild)) return say(i, 'Alleen voor beheerders.');
       (c.automod ??= {})[a] = !c.automod[a]; save();
-      const { e, comps } = page(guild.id, 'automod');
-      return i.update({ embeds: [e], components: [i.message.components[0], ...comps] });
+      return i.update(view(guild.id, 'automod'));
     }
     if (kind === 'xvote') {
       const votes = ((c.votes ??= {})[i.message.id] ??= {});
@@ -192,3 +199,5 @@ module.exports = ({ client, cfg, save, embed }) => {
   return { page, command, component, names: new Set(commands.map(c => c.name)) };
 };
 module.exports.commands = commands;
+module.exports.card = card;
+module.exports.V2 = V2;
