@@ -25,7 +25,7 @@ const embed = (title, text, color = 0x5865f2) => {
   if (text) e.setDescription(text);
   return e;
 };
-const reply = (i, text) => i.reply({ embeds: [embed('Motion Hosting', text)], flags: EPH });
+const reply = (i, text) => i.reply(card(embed('Motion Hosting', text), [], EPH));
 const row = (...c) => new d.ActionRowBuilder().addComponents(...c);
 const btn = (id, label, style = d.ButtonStyle.Primary) => new d.ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style);
 
@@ -68,6 +68,14 @@ const commands = [
     .addIntegerOption(o => o.setName('aantal').setDescription('1-100').setRequired(true).setMinValue(1).setMaxValue(100)),
 ];
 
+const makeExtra = require('./extra');
+const { card, V2 } = makeExtra;
+const extra = makeExtra({ client, cfg, save, embed, view: (g, p) => setupView(g, p) });
+
+const FREE = ['setup', 'help', 'premium', 'betaalbewijs']; // werken altijd
+const toggle = () => [...commands, ...makeExtra.commands].map(c => c.name).filter(n => !FREE.includes(n));
+const enabled = c => c.enabled ?? toggle();
+
 // ---------- setup menu ----------
 function setupView(guildId, page = 'home') {
   const c = cfg(guildId);
@@ -75,7 +83,7 @@ function setupView(guildId, page = 'home') {
   const role = c.staffRole ? `<@&${c.staffRole}>` : '`Niet ingesteld`';
   const chan = (id, ph, type) => row(new d.ChannelSelectMenuBuilder().setCustomId(id).setPlaceholder(ph).setChannelTypes(type));
   const nav = row(new d.StringSelectMenuBuilder().setCustomId('page').setPlaceholder('📂 Kies een onderdeel').addOptions(
-    [['home', '🏠', 'Overzicht'], ['welkom', '👋', 'Welkom'], ['tickets', '🎫', 'Tickets'], ['logs', '📜', 'Logs']]
+    [['home', '🏠', 'Overzicht'], ['welkom', '👋', 'Welkom'], ['tickets', '🎫', 'Tickets'], ['logs', '📜', 'Logs'], ['automod', '🛡️', 'Automod'], ['extra', '✨', 'Extra'], ['commands', '⌨️', 'Commands'], ['look', '🎨', 'Uiterlijk']]
       .map(([value, emoji, label]) => ({ value, emoji, label, default: value === page }))));
   let e, comps = [];
   if (page === 'welkom') {
@@ -89,15 +97,26 @@ function setupView(guildId, page = 'home') {
   } else if (page === 'logs') {
     e = embed('📜 Logs', `> **Kanaal:** ${ch(c.logChannel)}\n\nJoins, moderatie en tickets.\n⭐ Premium: ook verwijderde en bewerkte berichten.`);
     comps = [chan('set:logChannel', 'Kies het logkanaal', d.ChannelType.GuildText)];
+  } else if (page === 'commands') {
+    const on = enabled(c);
+    e = embed('⌨️ Commands', `Kies welke commands in deze server werken.\n\n${on.map(n => `\`/${n}\``).join(' ') || 'Alles staat uit.'}`);
+    comps = [row(new d.StringSelectMenuBuilder().setCustomId('cmds').setPlaceholder('Vink aan wat aan moet').setMinValues(0).setMaxValues(toggle().length)
+      .addOptions(toggle().map(n => ({ label: `/${n}`, value: n, default: on.includes(n) }))))];
+  } else if (page === 'look') {
+    e = embed('🎨 Uiterlijk', 'Pas de naam en bio van de bot in deze server aan.\nBio is ⭐ premium. Pfp en banner upload je met `/set-bot`.');
+    comps = [row(btn('edit:nick', '✏️ Naam'), btn('edit:bio', '📝 Bio'))];
+  } else if (page === 'automod' || page === 'extra') {
+    ({ e, comps } = extra.page(guildId, page));
   } else {
     const ok = v => (v ? '🟢' : '🔴');
-    e = embed('⚙️ Instellingen', 'Kies hieronder wat je wilt instellen.').addFields(
+    e = embed('⚙️ Setup', c.setupDone ? '✅ Setup is klaar, je commands werken.' : '**Stap 1** Kies een logkanaal (Logs)\n**Stap 2** Kies een staffrol (Tickets)\n**Stap 3** Kies je commands (Commands)\n**Stap 4** Klik op Setup afronden').addFields(
       { name: '👋 Welkom', value: ok(c.welcomeChannel), inline: true },
       { name: '🎫 Tickets', value: ok(c.category && c.staffRole), inline: true },
       { name: '📜 Logs', value: ok(c.logChannel), inline: true },
       { name: '⭐ Premium', value: isPremium(guildId) ? `Tot <t:${Math.floor(c.premiumUntil / 1000)}:D>` : 'Niet actief' });
+    if (!c.setupDone) comps = [row(btn('done', '✅ Setup afronden', d.ButtonStyle.Success))];
   }
-  return { embeds: [e], components: [nav, ...comps] };
+  return card(e, [...comps, nav]);
 }
 
 // ---------- eigenaar-commands (privéchat) ----------
@@ -157,7 +176,7 @@ async function onCommand(i) {
   const { commandName: n, guild, options: o } = i;
   const c = cfg(guild.id);
 
-  if (n === 'setup') return i.reply({ ...setupView(guild.id), flags: EPH });
+  if (n === 'setup') return i.reply({ ...setupView(guild.id), flags: V2 | EPH });
 
   if (n === 'set-bot') {
     const change = {};
@@ -271,7 +290,7 @@ async function onComponent(i) {
         ],
       });
       c.tickets[ch.id] = i.user.id; save();
-      await ch.send({ content: `${i.user}`, embeds: [embed(`🎫 ${type}`, 'Vertel waar we je mee kunnen helpen.')], components: [row(btn('close', 'Sluiten', d.ButtonStyle.Danger))] });
+      await ch.send({ ...card(embed(`🎫 ${type}`, `${i.user}, vertel waar we je mee kunnen helpen.`), [row(btn('close', '🔒 Sluiten', d.ButtonStyle.Danger))]), allowedMentions: { users: [i.user.id] } });
       await log(guild, 'Ticket geopend', `${i.user} → ${ch} (${type})`);
       return i.editReply(`✅ Je ticket: ${ch}`);
     } finally { busy.delete(key); }
@@ -292,15 +311,27 @@ async function onComponent(i) {
   if (kind === 'page') return i.update(setupView(guild.id, i.values[0]));
   if (kind === 'set') {
     c[a] = i.values[0]; save();
-    return i.update(setupView(guild.id, { welcomeChannel: 'welkom', logChannel: 'logs' }[a] || 'tickets'));
+    return i.update(setupView(guild.id, { welcomeChannel: 'welkom', logChannel: 'logs', autoRole: 'extra', leaveChannel: 'extra', suggestChannel: 'extra' }[a] || 'tickets'));
+  }
+  if (kind === 'cmds') { c.enabled = i.values; save(); return i.update(setupView(guild.id, 'commands')); }
+  if (kind === 'done') {
+    if (!c.logChannel || !c.staffRole) return reply(i, 'Kies eerst een **logkanaal** en een **staffrol**.');
+    c.setupDone = true; save();
+    return i.update(setupView(guild.id));
   }
   if (kind === 'edit') {
+    if (a === 'nick' || a === 'bio') return i.showModal(modal(`save:${a}`, a === 'nick' ? 'Nieuwe naam' : 'Nieuwe bio', a === 'nick' ? guild.members.me.displayName : 'Mijn bio'));
     return i.showModal(a === 'welcome'
       ? modal('save:welcome', 'Tekst: {user} {server} {count}', c.welcomeText || 'Welkom {user} bij {server}!')
       : modal('save:types', 'Eén tickettype per regel', c.types.join('\n')));
   }
   if (kind === 'save') {
     const v = i.fields.getTextInputValue('v');
+    if (a === 'nick' || a === 'bio') {
+      if (a === 'bio' && !isPremium(guild.id)) return reply(i, 'Bio is ⭐ premium.');
+      await guild.members.editMe(a === 'nick' ? { nick: v.trim().slice(0, 32) } : { bio: v.slice(0, 190) });
+      return reply(i, '✅ Aangepast.');
+    }
     if (a === 'welcome') c.welcomeText = v;
     else {
       const types = v.split('\n').map(s => s.trim().slice(0, 80)).filter(Boolean).slice(0, isPremium(guild.id) ? 10 : 2);
@@ -312,21 +343,26 @@ async function onComponent(i) {
   if (kind === 'panel') {
     const menu = new d.StringSelectMenuBuilder().setCustomId('open').setPlaceholder('Kies een tickettype')
       .addOptions(c.types.map((t, k) => ({ label: t, value: String(k) })));
-    await i.channel.send({ embeds: [embed('🎫 Tickets', 'Kies hieronder waar je hulp bij nodig hebt.')], components: [row(menu)] });
+    await i.channel.send(card(embed('🎫 Tickets', 'Kies hieronder waar je hulp bij nodig hebt.'), [row(menu)]));
     return reply(i, '✅ Paneel geplaatst.');
   }
 }
 
 // ---------- events ----------
 client.once('clientReady', async () => {
-  await client.application.commands.set(commands);
+  await client.application.commands.set([...commands, ...makeExtra.commands]);
   console.log(`Ingelogd als ${client.user.tag}`);
 });
 
 client.on('interactionCreate', async i => {
   try {
-    if (i.isChatInputCommand()) await onCommand(i);
-    else if (i.isMessageComponent() || i.isModalSubmit()) await onComponent(i);
+    if (i.isChatInputCommand() && !FREE.includes(i.commandName)) {
+      const c = cfg(i.guildId);
+      if (!c.setupDone) return await reply(i, '🔒 Deze server is nog niet ingesteld. Een beheerder moet eerst `/setup` afronden.');
+      if (!enabled(c).includes(i.commandName)) return await reply(i, '⛔ Dit command staat uit in deze server.');
+    }
+    if (i.isChatInputCommand()) await (extra.names.has(i.commandName) ? extra.command(i) : onCommand(i));
+    else if (i.isMessageComponent() || i.isModalSubmit()) await (i.customId.startsWith('x') ? extra.component(i) : onComponent(i));
   } catch (e) {
     console.error(e);
     const msg = { content: '❌ Dat lukte niet. Controleer de rechten en rolvolgorde van de bot.', flags: EPH };
